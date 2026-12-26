@@ -39,6 +39,10 @@ describe("parseAIResponse", () => {
   it("returns null when required fields are missing", () => {
     expect(parseAIResponse(JSON.stringify({ explanation: "x" }))).toBeNull();
   });
+
+  it("rejects oversized model output", () => {
+    expect(parseAIResponse("x".repeat(128 * 1024 + 1))).toBeNull();
+  });
 });
 
 describe("deterministicFallback", () => {
@@ -47,5 +51,14 @@ describe("deterministicFallback", () => {
     expect(fallback.degraded).toBe(true);
     expect(fallback.explanation).toContain("R1");
     expect(fallback.remediation.length).toBeGreaterThan(0);
+  });
+
+  it("provides rule-specific remediation guidance for R6, R7, and R8", () => {
+    const r6 = deterministicFallback({ ...finding, ruleId: "R6", cwe: "CWE-89" });
+    const r7 = deterministicFallback({ ...finding, ruleId: "R7", cwe: "CWE-22" });
+    const r8 = deterministicFallback({ ...finding, ruleId: "R8", cwe: "CWE-918" });
+    expect(r6.remediation).toMatch(/parameterized/i);
+    expect(r7.remediation).toMatch(/canonicalize|base directory/i);
+    expect(r8.remediation).toMatch(/allowlist|loopback/i);
   });
 });

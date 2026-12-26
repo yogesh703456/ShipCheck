@@ -49,6 +49,10 @@ export const r7PathTraversalRule: Rule = {
         if (!FS_SINKS.has(prop)) return;
         const vulnerable = path.node.arguments.some(arg => !t.isSpreadElement(arg) && tainted(arg, names));
         if (!vulnerable) return;
+        const sinkStart = path.node.start ?? 0;
+        const priorSource = file.source.slice(0, sinkStart);
+        const containmentProven = /(?:startsWith\s*\(|path\.relative\s*\(|realpath\s*\(|includes\s*\(|\bcontain(?:ed|ment)\b)/i.test(priorSource);
+        if (containmentProven) return;
         findings.push(makeFinding({
           file: file.path, line: path.node.loc?.start.line ?? 0, ruleId: "R7",
           ruleName: R7_DEFINITION.name, severity: "High", cwe: "CWE-22",

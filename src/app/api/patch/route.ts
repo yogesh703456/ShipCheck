@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { enqueueJob, databaseEnabled, getScan } from "@/lib/db";
-import { getOptionalUser, requireSameOrigin } from "@/lib/auth";
+import { getOptionalUser, readBoundedJson, requireSameOrigin } from "@/lib/auth";
 
 const BodySchema = z.object({ scanId: z.string().min(8).max(100), findingId: z.string().min(8).max(100), diff: z.string().min(1, "diff is required").max(60_000, "diff is too large") });
 
@@ -9,7 +9,8 @@ export async function POST(req: NextRequest) {
   const originError = requireSameOrigin(req); if (originError) return originError;
   const auth = await getOptionalUser(); if (auth.response) return auth.response;
   if (!databaseEnabled()) return NextResponse.json({ error: "Background patching requires the database to be configured." }, { status: 503 });
-  const parsed = BodySchema.safeParse(await req.json().catch(() => null));
+  const body = await readBoundedJson(req, 65_536); if (body.response) return body.response;
+  const parsed = BodySchema.safeParse(body.data);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, { status: 400 });
   if (auth.user) {
     const scan = await getScan(parsed.data.scanId, auth.user.id).catch(() => null);

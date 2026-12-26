@@ -121,6 +121,11 @@ export async function applyPatch(
     throw new PatchError("Patch target escapes the repository directory.", "PATH_TRAVERSAL");
   }
 
+  const resolvedTarget = await fs.realpath(absTarget).catch(() => null);
+  if (!resolvedTarget || !resolvedTarget.startsWith(normalizedRoot + path.sep)) {
+    throw new PatchError("Patch target resolves outside the repository directory.", "PATH_TRAVERSAL");
+  }
+
   // Reject symlinked parent components and the target itself. This prevents an
   // AI-generated path from resolving outside the workspace after validation.
   const relative = path.relative(normalizedRoot, absTarget);

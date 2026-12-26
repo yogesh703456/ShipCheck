@@ -21,6 +21,9 @@ function tainted(node: t.Node, names: Set<string>): boolean {
   if (t.isBinaryExpression(n) && n.operator === "+") return tainted(n.left, names) || tainted(n.right, names);
   if (t.isTemplateLiteral(n)) return n.expressions.some(e => tainted(e, names));
   if (t.isObjectExpression(n)) return n.properties.some(p => t.isObjectProperty(p) && tainted(p.value, names));
+  if (t.isCallExpression(n) && n.arguments.length > 0) {
+    return n.arguments.some(arg => !t.isSpreadElement(arg) && tainted(arg, names));
+  }
   return false;
 }
 
@@ -47,6 +50,10 @@ export const r8SsrfRule: Rule = {
         if (!isOutbound(path.node.callee)) return;
         const vulnerable = path.node.arguments.some(arg => !t.isSpreadElement(arg) && tainted(arg, names));
         if (!vulnerable) return;
+        const sinkStart = path.node.start ?? 0;
+        const priorSource = file.source.slice(0, sinkStart);
+        const allowlistProven = /(?:allowlist|allowedHosts|allowedOrigins|hostname|origin)\s*(?:\.includes|\bincludes\b|===|!==|startsWith)/i.test(priorSource);
+        if (allowlistProven) return;
         findings.push(makeFinding({
           file: file.path, line: path.node.loc?.start.line ?? 0, ruleId: "R8",
           ruleName: R8_DEFINITION.name, severity: "High", cwe: "CWE-918",

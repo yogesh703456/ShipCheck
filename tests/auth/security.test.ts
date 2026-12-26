@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getTrustedClientIp, hashRateLimitKey, hashShareToken } from "@/lib/security";
+import { readBoundedJson, requireRequestBodyLimit, requireSameOrigin } from "@/lib/auth";
 
 describe("authentication security helpers", () => {
   it("uses platform IP metadata before opt-in forwarded headers", () => {
@@ -37,5 +38,60 @@ describe("authentication security helpers", () => {
 
     process.env.SHIPCHECK_RATE_LIMIT_HMAC_SECRET = "too-short";
     expect(() => hashRateLimitKey("username", "Ship_Check")).toThrow(/weak server HMAC/);
+  });
+
+  it("rejects cross-origin mutation requests", () => {
+    process.env.NEXT_PUBLIC_APP_URL = "https://shipcheck.example";
+    const request = {
+      headers: new Headers({ origin: "https://evil.example" }),
+      nextUrl: new URL("https://shipcheck.example/api/auth/username-login"),
+    } as Parameters<typeof requireSameOrigin>[0];
+    expect(requireSameOrigin(request)).not.toBeNull();
+  });
+
+  it("allows same-origin mutation requests", () => {
+    process.env.NEXT_PUBLIC_APP_URL = "https://shipcheck.example";
+    const request = {
+      headers: new Headers({ origin: "https://shipcheck.example" }),
+      nextUrl: new URL("https://shipcheck.example/api/auth/username-login"),
+    } as Parameters<typeof requireSameOrigin>[0];
+    expect(requireSameOrigin(request)).toBeNull();
+  });
+
+  it("rejects oversized request bodies before route processing", () => {
+    const request = {
+      headers: new Headers({ "content-length": "65537" }),
+    } as Parameters<typeof requireRequestBodyLimit>[0];
+    expect(requireRequestBodyLimit(request, 65_536)).not.toBeNull();
+  });
+
+  it("rejects oversized chunked request bodies without content-length", async () => {
+    const payload = JSON.stringify({ data: "x".repeat(200) });
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+        controller.close();
+      },
+    });
+    const request = new Request("https://shipcheck.example/api/scan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+    const result = await readBoundedJson(request as unknown as Parameters<typeof readBoundedJson>[0], 64);
+    expect(result.response?.status).toBe(413);
+    expect(result.data).toBeNull();
+  });
+
+  it("parses valid bounded JSON bodies", async () => {
+    const request = new Request("https://shipcheck.example/api/scan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repoUrl: "https://github.com/a/b" }),
+    });
+    const result = await readBoundedJson(request as unknown as Parameters<typeof readBoundedJson>[0], 1024);
+    expect(result.response).toBeNull();
+    expect(result.data).toEqual({ repoUrl: "https://github.com/a/b" });
   });
 });

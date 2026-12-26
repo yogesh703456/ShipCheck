@@ -6,8 +6,8 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --include=dev --no-audit --no-fund
+RUN npm ci --omit=dev --no-audit --no-fund
 
 COPY . .
 ENV NODE_ENV=production
-CMD ["npm", "run", "worker:start"]
+CMD ["node", "--env-file-if-exists=.env.local", "--import", "tsx", "worker/server.ts"]

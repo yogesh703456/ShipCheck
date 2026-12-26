@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
+import type { Dirent } from "node:fs";
 
 export class RepoError extends Error {
   constructor(message: string, public code: string) {
@@ -15,6 +16,19 @@ const GITHUB_URL_PATTERN = /^https:\/\/github\.com\/([a-zA-Z0-9._-]+)\/([a-zA-Z0
 export const CLONE_TIMEOUT_MS = 60_000;
 export const GITHUB_PREFLIGHT_TIMEOUT_MS = 5_000;
 export const MAX_REPO_SIZE_BYTES = 150 * 1024 * 1024;
+export const MAX_REPO_SIZE_DIRECTORIES = 10_000;
+export const MAX_REPO_SIZE_ENTRIES = 100_000;
+export const MAX_REPO_SIZE_ENTRIES_PER_DIRECTORY = 1_000;
+export const MAX_REPO_SIZE_DEPTH = 40;
+
+export interface BoundedSizeResult {
+  totalBytes: number;
+  complete: boolean;
+  directoriesVisited: number;
+  entriesVisited: number;
+  unreadableDirectories: string[];
+  truncationReasons: string[];
+}
 
 export function validateGitHubUrl(url: string): { owner: string; repo: string } {
   const trimmed = url.trim();
@@ -30,7 +44,7 @@ export function validateGitHubUrl(url: string): { owner: string; repo: string } 
 
 export interface ClonedRepo {
   dir: string;
-  cleanup: () => Promise<void>;
+  cleanup: (ownerId?: string) => Promise<void>;
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -180,21 +194,107 @@ async function githubPreflight(owner: string, repo: string, signal?: AbortSignal
   }
 }
 
-async function dirSize(dir: string): Promise<number> {
-  let total = 0;
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.name === ".git") continue;
-    if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) total += await dirSize(full);
-    else if (entry.isFile()) {
-      const stat = await fs.stat(full).catch(() => null);
-      if (stat) total += stat.size;
+export async function dirSize(dir: string, signal?: AbortSignal): Promise<BoundedSizeResult> {
+  const result: BoundedSizeResult = {
+    totalBytes: 0,
+    complete: true,
+    directoriesVisited: 0,
+    entriesVisited: 0,
+    unreadableDirectories: [],
+    truncationReasons: [],
+  };
+  const root = path.resolve(dir);
+  let stopped = false;
+
+  async function walk(current: string, depth: number): Promise<void> {
+    throwIfAborted(signal);
+    if (stopped) return;
+    if (depth > MAX_REPO_SIZE_DEPTH) {
+      result.complete = false;
+      if (!result.truncationReasons.includes("maximum-depth")) result.truncationReasons.push("maximum-depth");
+      stopped = true;
+      return;
     }
-    if (total > MAX_REPO_SIZE_BYTES) return total;
+    if (result.directoriesVisited >= MAX_REPO_SIZE_DIRECTORIES) {
+      result.complete = false;
+      if (!result.truncationReasons.includes("maximum-directory-count")) result.truncationReasons.push("maximum-directory-count");
+      stopped = true;
+      return;
+    }
+    result.directoriesVisited++;
+
+    let directory: Awaited<ReturnType<typeof fs.opendir>>;
+    try {
+      directory = await fs.opendir(current);
+    } catch {
+      result.complete = false;
+      const rel = path.relative(root, current).replace(/\\/g, "/") || ".";
+      result.unreadableDirectories.push(rel);
+      return;
+    }
+
+    const batch: Dirent[] = [];
+    try {
+      while (batch.length < MAX_REPO_SIZE_ENTRIES_PER_DIRECTORY) {
+        if (result.entriesVisited >= MAX_REPO_SIZE_ENTRIES) {
+          result.complete = false;
+          if (!result.truncationReasons.includes("maximum-entry-count")) result.truncationReasons.push("maximum-entry-count");
+          stopped = true;
+          break;
+        }
+        throwIfAborted(signal);
+        const entry = await directory.read();
+        if (!entry) break;
+        result.entriesVisited++;
+        batch.push(entry);
+      }
+      if (!stopped && batch.length === MAX_REPO_SIZE_ENTRIES_PER_DIRECTORY) {
+        const extra = await directory.read();
+        if (extra) {
+          result.complete = false;
+          if (!result.truncationReasons.includes("maximum-directory-entry-count")) {
+            result.truncationReasons.push("maximum-directory-entry-count");
+          }
+          // Per-directory overflow is not a global stop. It only prevents
+          // processing the remaining entries in this directory.
+        }
+      }
+    } catch (error) {
+      if (error instanceof RepoError) throw error;
+      result.complete = false;
+      const rel = path.relative(root, current).replace(/\\/g, "/") || ".";
+      result.unreadableDirectories.push(rel);
+    } finally {
+      await directory.close().catch(() => {});
+    }
+
+    batch.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of batch) {
+      if (stopped) break;
+      throwIfAborted(signal);
+      if (entry.name === ".git" || entry.isSymbolicLink()) continue;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        const stat = await fs.stat(full).catch(() => null);
+        if (!stat) {
+          result.complete = false;
+          if (!result.truncationReasons.includes("unreadable-file")) result.truncationReasons.push("unreadable-file");
+          continue;
+        }
+        result.totalBytes += stat.size;
+        if (result.totalBytes > MAX_REPO_SIZE_BYTES) {
+          result.complete = false;
+          if (!result.truncationReasons.includes("maximum-repository-size")) result.truncationReasons.push("maximum-repository-size");
+          stopped = true;
+        }
+      }
+    }
   }
-  return total;
+
+  await walk(root, 0);
+  return result;
 }
 
 export async function cloneRepo(url: string, signal?: AbortSignal): Promise<ClonedRepo> {
@@ -206,8 +306,17 @@ export async function cloneRepo(url: string, signal?: AbortSignal): Promise<Clon
   await fs.mkdir(dir, { recursive: true });
 
   const cleanUrl = `https://github.com/${owner}/${repo}.git`;
-  const cleanup = async () => {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  const leasePath = path.join(dir, ".shipcheck-lease.json");
+  const cleanup = async (ownerId?: string) => {
+    const lease = await fs.readFile(leasePath, "utf8")
+      .then(raw => JSON.parse(raw) as { ownerId?: string; pid?: number })
+      .catch(() => null);
+    if (lease) {
+      if (!ownerId || lease.ownerId !== ownerId || lease.pid !== process.pid) return;
+    } else if (ownerId) {
+      return;
+    }
+    await fs.rm(dir, { recursive: true, force: false }).catch(() => {});
   };
 
   try {
@@ -217,8 +326,14 @@ export async function cloneRepo(url: string, signal?: AbortSignal): Promise<Clon
     // .git immediately reduces workspace size and avoids retaining metadata.
     await fs.rm(path.join(dir, ".git"), { recursive: true, force: true }).catch(() => {});
 
-    const size = await dirSize(dir);
-    if (size > MAX_REPO_SIZE_BYTES) {
+    const size = await dirSize(dir, signal);
+    if (!size.complete) {
+      throw new RepoError(
+        `Repository size validation could not complete safely: ${size.truncationReasons.join(", ") || "unknown limit"}.`,
+        "REPO_SIZE_VALIDATION_INCOMPLETE",
+      );
+    }
+    if (size.totalBytes > MAX_REPO_SIZE_BYTES) {
       throw new RepoError("Repository exceeds the size limit supported by this scan.", "REPO_TOO_LARGE");
     }
   } catch (err) {

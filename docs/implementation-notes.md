@@ -16,7 +16,9 @@ This update converts long-running scan operations from synchronous Next.js API r
 
 ## Important operating constraints
 
-- Run only one Railway worker replica initially. Worker sessions and temporary repository workspaces are process-local. Multiple replicas require distributed workspace/session coordination.
+- Run exactly one Railway worker replica. Set `SHIPCHECK_WORKER_REPLICAS=1`.
+- The worker refuses startup if `SHIPCHECK_WORKER_REPLICAS` is not exactly `1`.
+- Database-backed scan-operation locks coordinate conflicting jobs, but Railway replica filesystem workspaces are not shared by this deployment configuration.
 - Authenticated scan reports are persisted and the worker can restore their workspace by recloning the public repository after a restart.
 - Guest workspaces are temporary and cannot be restored after a worker restart. Guest job records/results are cleaned after 24 hours.
 - Worker workspaces expire after 30 minutes of inactivity.

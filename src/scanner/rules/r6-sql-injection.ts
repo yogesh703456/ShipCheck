@@ -48,7 +48,16 @@ export const r6SqlInjectionRule: Rule = {
       CallExpression(path) {
         const sink = sinkName(path.node.callee);
         if (!sink) return;
-        const vulnerable = path.node.arguments.some(arg => !t.isSpreadElement(arg) && tainted(arg, names));
+        const args = path.node.arguments.filter(arg => !t.isSpreadElement(arg));
+        const queryArgument = args[0];
+        const hasParameterArray = args.length >= 2;
+        const hasTemplatePlaceholders = queryArgument && t.isTemplateLiteral(queryArgument)
+          ? queryArgument.expressions.length > 0
+          : queryArgument && t.isStringLiteral(queryArgument)
+            ? /\$\d+|\?|:[a-zA-Z_]\w*/.test(queryArgument.value)
+            : false;
+        if (hasParameterArray && hasTemplatePlaceholders) return;
+        const vulnerable = args.some(arg => tainted(arg, names));
         if (!vulnerable) return;
         findings.push(makeFinding({
           file: file.path, line: path.node.loc?.start.line ?? 0, ruleId: "R6",

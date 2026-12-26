@@ -102,7 +102,7 @@ export default function ScanPage() {
       <Sidebar onNewScan={() => setState("input")} />
       <main id="report" className="min-w-0 flex-1 px-4 py-6 sm:px-7 lg:px-9">
         <header className="mb-7 flex flex-col gap-5 border-b border-sc-border pb-6 xl:flex-row xl:items-center xl:justify-between">
-          <div><p className="text-xs font-semibold uppercase tracking-[.16em] text-sc-muted">Repository</p><div className="mt-1 flex items-center gap-2"><h1 className="text-2xl font-bold tracking-tight">{displayRepo(report.repoUrl)}</h1><a href={report.repoUrl} target="_blank" rel="noreferrer" className="text-sc-muted hover:text-sc-accent">↗</a></div><p className="mt-2 text-xs text-sc-muted"><span className="font-semibold text-sc-pass">● Scan completed</span> · {new Date(report.createdAt).toLocaleString()}</p></div>
+          <div><p className="text-xs font-semibold uppercase tracking-[.16em] text-sc-muted">Repository</p><div className="mt-1 flex items-center gap-2"><h1 className="text-2xl font-bold tracking-tight">{displayRepo(report.repoUrl)}</h1><a href={report.repoUrl} target="_blank" rel="noreferrer" className="text-sc-muted hover:text-sc-accent">↗</a></div><p className="mt-2 text-xs text-sc-muted"><span className={`font-semibold ${report.completeness === "partial" ? "text-sc-high" : "text-sc-pass"}`}>● {report.completeness === "partial" ? "Partial scan" : "Scan completed"}</span> · {new Date(report.createdAt).toLocaleString()}</p></div>
           <div className="flex gap-3"><ShareButton scanId={report.scanId} /><button onClick={handleRescan} disabled={rescanning} className="rounded-xl bg-[#172b4d] px-5 py-3 text-sm font-semibold text-white shadow-sm hover:bg-[#233d66] disabled:opacity-60">{rescanning ? "Rescanning…" : "↻ Rescan repository"}</button></div>
         </header>
 
@@ -117,7 +117,7 @@ export default function ScanPage() {
         </section>
 
         <section className="mt-8">
-          <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-bold uppercase tracking-[.1em]">Security rules <span className="font-normal text-sc-muted">({report.rulesExecuted} / {report.rulesExpected} completed)</span></h2><span className="text-xs font-semibold text-sc-pass">✓ Deterministic rules completed</span></div>
+          <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-bold uppercase tracking-[.1em]">Security rules <span className="font-normal text-sc-muted">({report.rulesExecuted} / {report.rulesExpected} completed)</span></h2><span className={`text-xs font-semibold ${report.completeness === "partial" || report.ruleFailures > 0 ? "text-sc-high" : "text-sc-pass"}`}>{report.completeness === "partial" || report.ruleFailures > 0 ? "⚠ Partial assessment" : "✓ Deterministic rules completed"}</span></div>
           <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-5">{RULES.map(rule => <RuleCard key={rule.id} rule={rule} findings={report.findings.filter(f => f.ruleId === rule.id)} filesScanned={report.filesScanned} failed={report.warnings.some(w => w.startsWith(`Rule ${rule.id} failed`))} />)}</div>
         </section>
 

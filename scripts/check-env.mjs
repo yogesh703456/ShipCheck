@@ -34,4 +34,24 @@ if (publicUrl.origin !== serverUrl.origin) {
   process.exit(1);
 }
 
+for (const secretName of ['SHIPCHECK_RATE_LIMIT_HMAC_SECRET', 'SHIPCHECK_SHARE_TOKEN_SECRET']) {
+  const value = process.env[secretName]?.trim() ?? '';
+  if (value.length < 32) {
+    console.error(`${secretName} must be at least 32 characters long.`);
+    process.exit(1);
+  }
+}
+
+if (process.env.NEXT_PUBLIC_APP_URL?.trim()) {
+  parseHttpUrl('NEXT_PUBLIC_APP_URL');
+}
+
+if (process.env.SHIPCHECK_WORKER_REPLICAS !== undefined && process.env.SHIPCHECK_WORKER_REPLICAS.trim() !== '') {
+  const replicas = Number(process.env.SHIPCHECK_WORKER_REPLICAS);
+  if (!Number.isInteger(replicas) || replicas !== 1) {
+    console.error('SHIPCHECK_WORKER_REPLICAS must be exactly 1.');
+    process.exit(1);
+  }
+}
+
 console.log('ShipCheck environment looks ready for the app and background worker.');

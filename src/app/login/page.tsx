@@ -37,7 +37,6 @@ export default function LoginPage() {
       setError("That confirmation or recovery link is invalid or expired. Request a fresh email and open the newest link.");
     }
     if (new URLSearchParams(window.location.search).get("password_updated") === "1") {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMessage("Password updated successfully. Sign in with your new password.");
     }
     createClient().auth.getUser().then(({ data }) => {

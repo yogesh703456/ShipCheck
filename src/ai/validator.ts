@@ -3,10 +3,10 @@ import { Finding } from "@/types/findings";
 import { AIExplanation } from "@/types/reports";
 
 const AIResponseSchema = z.object({
-  explanation: z.string().min(1),
-  impact: z.string().min(1),
-  remediation: z.string().min(1),
-  patch: z.string(),
+  explanation: z.string().min(1).max(20_000),
+  impact: z.string().min(1).max(20_000),
+  remediation: z.string().min(1).max(20_000),
+  patch: z.string().max(60_000),
 });
 
 /**
@@ -16,6 +16,7 @@ const AIResponseSchema = z.object({
  * deterministic guidance rather than crashing (spec section 8/16).
  */
 export function parseAIResponse(raw: string): z.infer<typeof AIResponseSchema> | null {
+  if (Buffer.byteLength(raw, "utf8") > 128 * 1024) return null;
   const cleaned = raw
     .trim()
     .replace(/^```(json)?/i, "")
@@ -43,6 +44,9 @@ export function deterministicFallback(finding: Finding): AIExplanation {
     R3: "Use jwt.verify() with the expected secret/public key instead of jwt.decode(), and validate issuer/audience before trusting any claim in the token.",
     R4: "Add an ownership or tenant constraint to the query (e.g. filter by the authenticated user's ID) so the identifier alone cannot access another user's data.",
     R5: "Avoid passing request-derived input into eval/new Function/exec-style APIs. Use a safe parser, allowlist, or parameterized API instead.",
+    R6: "Replace string-concatenated or interpolated SQL with parameterized queries / prepared statements (or a safe query builder / ORM binding) so user input cannot alter query syntax.",
+    R7: "Validate and canonicalize user-supplied file paths, reject path separators/traversal sequences, enforce an allowlist, and verify the resolved path stays inside the intended base directory.",
+    R8: "Restrict outbound requests to an explicit host/scheme allowlist, resolve and block private/link-local/loopback IP ranges (including DNS rebinding checks), and disable unintended redirects.",
   };
 
   return {

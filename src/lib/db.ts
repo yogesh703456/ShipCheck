@@ -25,31 +25,50 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error(`Database request failed (${response.status}): ${detail.slice(0, 300)}`);
   }
   if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  const text = await response.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
 }
 
-export async function persistScan(report: ScanReport, userId: string) {
-  if (!databaseEnabled()) return;
-  await request("scans", {
+export async function completeScanReport(
+  jobId: string,
+  claimOwnerId: string,
+  report: ScanReport,
+  userId: string | null,
+  result: unknown,
+) {
+  return request<boolean>("rpc/complete_scan_report", {
     method: "POST",
-    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({
-      scan_id: report.scanId,
-      user_id: userId,
-      repo_url: report.repoUrl,
-      status: "complete",
-      report,
-      created_at: report.createdAt,
-      updated_at: new Date().toISOString(),
+      p_job_id: jobId,
+      p_claim_owner_id: claimOwnerId,
+      p_scan_id: report.scanId,
+      p_user_id: userId,
+      p_repo_url: report.repoUrl,
+      p_report: report,
+      p_created_at: report.createdAt,
+      p_result: result,
     }),
   });
 }
 
-export async function updateScan(report: ScanReport, userId: string) {
-  if (!databaseEnabled()) return;
-  await request(`scans?scan_id=eq.${encodeURIComponent(report.scanId)}&user_id=eq.${encodeURIComponent(userId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ report, status: "complete", updated_at: new Date().toISOString() }),
+export async function completeRescanReport(
+  jobId: string,
+  claimOwnerId: string,
+  report: ScanReport,
+  userId: string | null,
+  result: unknown,
+) {
+  return request<boolean>("rpc/complete_rescan_report", {
+    method: "POST",
+    body: JSON.stringify({
+      p_job_id: jobId,
+      p_claim_owner_id: claimOwnerId,
+      p_scan_id: report.scanId,
+      p_user_id: userId,
+      p_report: report,
+      p_result: result,
+    }),
   });
 }
 
@@ -62,11 +81,16 @@ export async function listScans(userId: string, limit = 50) {
 
 export async function persistBatch(batchId: string, userId: string, username: string, items: unknown[]) {
   if (!databaseEnabled()) return;
-  await request("batches", {
+  const persisted = await request<boolean>("rpc/persist_shipcheck_batch", {
     method: "POST",
-    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify({ batch_id: batchId, user_id: userId, username, items, created_at: new Date().toISOString() }),
+    body: JSON.stringify({
+      p_batch_id: batchId,
+      p_user_id: userId,
+      p_username: username,
+      p_items: items,
+    }),
   });
+  if (!persisted) throw new Error("Batch belongs to another user.");
 }
 
 export async function getBatch(batchId: string, userId: string) {
@@ -117,6 +141,7 @@ export interface ScanJob {
   result: unknown;
   error: string | null;
   attempts: number;
+  claim_owner_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -132,7 +157,7 @@ export async function enqueueJob(jobType: ScanJobType, userId: string | null, pa
 
 export async function getJob(jobId: string, userId: string | null) {
   const ownerFilter = userId ? `user_id=eq.${encodeURIComponent(userId)}` : "user_id=is.null";
-  const rows = await request<ScanJob[]>(`scan_jobs?select=job_id,user_id,job_type,payload,status,progress,stage,result,error,attempts,created_at,updated_at&job_id=eq.${encodeURIComponent(jobId)}&${ownerFilter}&limit=1`);
+  const rows = await request<ScanJob[]>(`scan_jobs?select=job_id,user_id,job_type,payload,status,progress,stage,result,error,attempts,claim_owner_id,created_at,updated_at&job_id=eq.${encodeURIComponent(jobId)}&${ownerFilter}&limit=1`);
   return rows[0] ?? null;
 }
 
@@ -141,31 +166,32 @@ export async function claimNextJob() {
   return rows[0] ?? null;
 }
 
-export async function updateJobProgress(jobId: string, progress: number, stage: string) {
-  await request(`scan_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ progress: Math.max(0, Math.min(99, progress)), stage, heartbeat_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+export async function updateJobProgress(jobId: string, claimOwnerId: string, progress: number, stage: string) {
+  return request<boolean>("rpc/progress_shipcheck_job", {
+    method: "POST",
+    body: JSON.stringify({ p_job_id: jobId, p_claim_owner_id: claimOwnerId, p_progress: progress, p_stage: stage }),
   });
 }
 
-export async function heartbeatJob(jobId: string) {
-  await request(`scan_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ heartbeat_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+export async function heartbeatJob(jobId: string, claimOwnerId?: string) {
+  if (!claimOwnerId) throw new Error("heartbeatJob requires the current claim owner token.");
+  return request<boolean>("rpc/heartbeat_shipcheck_job", {
+    method: "POST",
+    body: JSON.stringify({ p_job_id: jobId, p_claim_owner_id: claimOwnerId }),
   });
 }
 
-export async function completeJob(jobId: string, result: unknown) {
-  await request(`scan_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status: "complete", progress: 100, stage: "Complete", result, error: null, finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+export async function completeJob(jobId: string, claimOwnerId: string, result: unknown) {
+  return request<boolean>("rpc/complete_shipcheck_job", {
+    method: "POST",
+    body: JSON.stringify({ p_job_id: jobId, p_claim_owner_id: claimOwnerId, p_result: result }),
   });
 }
 
-export async function failJob(jobId: string, error: string) {
-  await request(`scan_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status: "failed", stage: "Failed", error: error.slice(0, 1000), finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+export async function failJob(jobId: string, claimOwnerId: string, error: string) {
+  return request<boolean>("rpc/fail_shipcheck_job", {
+    method: "POST",
+    body: JSON.stringify({ p_job_id: jobId, p_claim_owner_id: claimOwnerId, p_error: error }),
   });
 }
 
@@ -183,4 +209,60 @@ export async function cleanupOldJobs() {
 
 export async function cleanupExpiredAuthRateLimits() {
   return request<number>("rpc/cleanup_expired_auth_rate_limits", { method: "POST", body: "{}" });
+}
+
+export async function acquireScanOperationLock(scanId: string, ownerId: string, leaseSeconds = 300) {
+  return request<boolean>("rpc/acquire_scan_operation_lock", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId, p_lease_seconds: leaseSeconds }),
+  });
+}
+
+export async function renewScanOperationLock(scanId: string, ownerId: string, leaseSeconds = 300) {
+  return request<boolean>("rpc/renew_scan_operation_lock", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId, p_lease_seconds: leaseSeconds }),
+  });
+}
+
+export async function releaseScanOperationLock(scanId: string, ownerId: string) {
+  return request<boolean>("rpc/release_scan_operation_lock", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId }),
+  });
+}
+
+export async function acquireWorkspaceLeaseDB(scanId: string, ownerId: string, workspacePath: string, leaseSeconds = 1800) {
+  return request<boolean>("rpc/acquire_shipcheck_workspace", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId, p_workspace_path: workspacePath, p_lease_seconds: leaseSeconds }),
+  });
+}
+
+export async function renewWorkspaceLeaseDB(scanId: string, ownerId: string, leaseSeconds = 1800) {
+  return request<boolean>("rpc/renew_shipcheck_workspace", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId, p_lease_seconds: leaseSeconds }),
+  });
+}
+
+export async function verifyAndReleaseWorkspaceDB(scanId: string, ownerId: string) {
+  return request<boolean>("rpc/verify_and_release_shipcheck_workspace", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId }),
+  });
+}
+
+export async function reclaimExpiredWorkspaceDB(scanId: string, ownerId: string) {
+  return request<boolean>("rpc/reclaim_expired_shipcheck_workspace", {
+    method: "POST",
+    body: JSON.stringify({ p_scan_id: scanId, p_owner_id: ownerId }),
+  });
+}
+
+export async function deferScanJob(jobId: string, claimOwnerId: string) {
+  return request<boolean>("rpc/defer_shipcheck_job", {
+    method: "POST",
+    body: JSON.stringify({ p_job_id: jobId, p_claim_owner_id: claimOwnerId }),
+  });
 }

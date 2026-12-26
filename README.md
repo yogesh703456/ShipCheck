@@ -29,7 +29,7 @@ AI's claim — determines whether a finding is resolved.** See
 
 Use Node.js 22.18 or newer. Copy `.env.example` to `.env.local`, fill in the
 Supabase URL, publishable key, and server-only service-role key, then run the
-SQL migrations in numeric order, including `007_share_and_hmac_hardening.sql`, as listed in
+SQL migrations in numeric order through `012_job_freshness_and_rls_hardening.sql`, as listed in
 [the deployment guide](docs/deployment.md).
 
 ```bash
@@ -196,8 +196,8 @@ production deployment of generated patches, or a general SAST replacement.
 ## Production deployment
 
 ShipCheck uses a split production architecture. See
-[the deployment guide](docs/deployment.md) and migrations `001_init.sql`,
-`002_auth_hardening.sql`, and `003_background_jobs.sql`.
+[the deployment guide](docs/deployment.md) and migrations `001_init.sql` through
+`012_job_freshness_and_rls_hardening.sql`.
 
 Recommended topology:
 

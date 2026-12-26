@@ -44,6 +44,11 @@ Run the migrations in order from the Supabase SQL Editor:
 5. `migrations/005_auth_remediation.sql`
 6. `migrations/006_security_hardening.sql`
 7. `migrations/007_share_and_hmac_hardening.sql`
+8. `migrations/008_operation_and_workspace_leases.sql`
+9. `migrations/009_phase1_claim_and_workspace_fix.sql`
+10. `migrations/010_atomic_report_persistence.sql`
+11. `migrations/011_batch_owner_rpc.sql`
+12. `migrations/012_job_freshness_and_rls_hardening.sql`
 
 The third migration creates the durable job queue and its atomic worker-claim function. Do not expose the `service_role` key to the browser.
 
@@ -67,6 +72,7 @@ Set these environment variables for Preview and Production (and Development if d
 | `NEXT_PUBLIC_APP_URL` | Exact deployed app origin, e.g. `https://shipcheck.example.com` |
 | `SUPABASE_URL` | Same Supabase project URL; server-side only |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase legacy `service_role` JWT key; server-side only |
+| `SHIPCHECK_WORKER_REPLICAS` | Must be exactly `1`; multiple Railway worker replicas are not supported by the current filesystem model |
 | `SHIPCHECK_RATE_LIMIT_HMAC_SECRET` | Optional high-entropy server-only secret for username/IP pseudonymization |
 | `SHIPCHECK_SHARE_TOKEN_SECRET` | Required high-entropy server-only secret for share-token hashing |
 | `SHIPCHECK_RATE_LIMIT_HMAC_SECRET_PREVIOUS` | Optional previous rate-limit secret for bounded rotation continuity |
@@ -94,7 +100,7 @@ Do not add the public Supabase key to the worker unless a future feature require
 ## Local development
 
 1. Copy `.env.example` to `.env.local` and set the Supabase values.
-2. Run the three migrations in Supabase.
+2. Run migrations `001` through `012` in Supabase in numeric order.
 3. Install dependencies with `npm ci` using Node 22.18+.
 4. Start the Next.js app in one terminal: `npm run dev`.
 5. Start the worker in another terminal: `npm run worker:start`.

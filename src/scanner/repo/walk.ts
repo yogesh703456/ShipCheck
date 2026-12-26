@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import type { Dirent } from "node:fs";
 import { isSupportedFile } from "../parser/parse";
 import { RepoError } from "./clone";
 
@@ -9,11 +10,31 @@ export interface WalkResult {
   skippedByTotalBytes: string[];
   skippedTooMany: boolean;
   totalCandidateBytes: number;
+  directoriesVisited: number;
+  entriesVisited: number;
+  unreadableDirectories: string[];
+  unreadableFiles: string[];
+  unsupportedEntriesSkipped: number;
+  symlinksSkipped: string[];
+  truncationReasons: string[];
 }
 
 export const MAX_FILE_SIZE_BYTES = 1.5 * 1024 * 1024;
 export const MAX_FILES = 800;
 export const MAX_TOTAL_SCANNED_BYTES = 64 * 1024 * 1024;
+export const MAX_DIRECTORIES = 10_000;
+export const MAX_TOTAL_ENTRIES = 100_000;
+export const MAX_TRAVERSAL_DEPTH = 40;
+
+export interface WalkLimits {
+  maxFiles?: number;
+  maxDirectories?: number;
+  maxEntries?: number;
+  maxEntriesPerDirectory?: number;
+  maxDepth?: number;
+  maxFileSizeBytes?: number;
+  maxTotalScannedBytes?: number;
+}
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", ".turbo", "vendor"]);
 
@@ -38,30 +59,94 @@ function throwIfAborted(signal?: AbortSignal) {
   }
 }
 
-export async function walkRepo(rootDir: string, signal?: AbortSignal): Promise<WalkResult> {
+export async function walkRepo(rootDir: string, signal?: AbortSignal, limits: WalkLimits = {}): Promise<WalkResult> {
   const files: { relPath: string; absPath: string; size: number }[] = [];
   const skippedTooLarge: string[] = [];
   const skippedByTotalBytes: string[] = [];
+  const unreadableDirectories: string[] = [];
+  const unreadableFiles: string[] = [];
+  const symlinksSkipped: string[] = [];
+  const truncationReasons: string[] = [];
   let skippedTooMany = false;
   let totalCandidateBytes = 0;
+  let directoriesVisited = 0;
+  let entriesVisited = 0;
+  let unsupportedEntriesSkipped = 0;
+  let traversalStopped = false;
   const rootResolved = path.resolve(rootDir);
+  const maxFiles = limits.maxFiles ?? MAX_FILES;
+  const maxDirectories = limits.maxDirectories ?? MAX_DIRECTORIES;
+  const maxEntries = limits.maxEntries ?? MAX_TOTAL_ENTRIES;
+  const maxEntriesPerDirectory = limits.maxEntriesPerDirectory ?? 1_000;
+  const maxDepth = limits.maxDepth ?? MAX_TRAVERSAL_DEPTH;
+  const maxFileSizeBytes = limits.maxFileSizeBytes ?? MAX_FILE_SIZE_BYTES;
+  const maxTotalScannedBytes = limits.maxTotalScannedBytes ?? MAX_TOTAL_SCANNED_BYTES;
   const ignorePrefixes = await loadIgnorePrefixes(rootResolved);
 
-  async function walk(dir: string) {
+  async function walk(dir: string, depth: number) {
     throwIfAborted(signal);
-    if (files.length >= MAX_FILES || totalCandidateBytes >= MAX_TOTAL_SCANNED_BYTES) {
-      skippedTooMany = files.length >= MAX_FILES;
+    if (traversalStopped) return;
+    if (depth > maxDepth) {
+      if (!truncationReasons.includes("maximum-traversal-depth")) truncationReasons.push("maximum-traversal-depth");
+      return;
+    }
+    if (directoriesVisited >= maxDirectories) {
+      if (!truncationReasons.includes("maximum-directory-count")) truncationReasons.push("maximum-directory-count");
+      traversalStopped = true;
+      return;
+    }
+    directoriesVisited++;
+
+    let directory: Awaited<ReturnType<typeof fs.opendir>>;
+    try {
+      directory = await fs.opendir(dir);
+    } catch {
+      unreadableDirectories.push(path.relative(rootResolved, dir).replace(/\\/g, "/") || ".");
       return;
     }
 
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      throwIfAborted(signal);
-      if (files.length >= MAX_FILES) {
-        skippedTooMany = true;
-        return;
+    const directoryEntries: Dirent[] = [];
+    try {
+      while (directoryEntries.length < maxEntriesPerDirectory) {
+        const entry = await directory.read();
+        if (!entry) break;
+        directoryEntries.push(entry);
       }
-      if (entry.isSymbolicLink()) continue;
+      if (directoryEntries.length === maxEntriesPerDirectory) {
+        const extra = await directory.read();
+        if (extra) {
+          if (!truncationReasons.includes("maximum-directory-entry-count")) {
+            truncationReasons.push("maximum-directory-entry-count");
+          }
+        }
+      }
+    } catch {
+      unreadableDirectories.push(path.relative(rootResolved, dir).replace(/\\/g, "/") || ".");
+    } finally {
+      await directory.close().catch(() => {});
+    }
+
+    directoryEntries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of directoryEntries) {
+      throwIfAborted(signal);
+      if (traversalStopped) break;
+      if (entriesVisited >= maxEntries) {
+        if (!truncationReasons.includes("maximum-entry-count")) truncationReasons.push("maximum-entry-count");
+        traversalStopped = true;
+        break;
+      }
+      entriesVisited++;
+
+      if (files.length >= maxFiles) {
+        skippedTooMany = true;
+        if (!truncationReasons.includes("maximum-file-count")) truncationReasons.push("maximum-file-count");
+        traversalStopped = true;
+        break;
+      }
+      if (entry.isSymbolicLink()) {
+        symlinksSkipped.push(path.relative(rootResolved, path.resolve(dir, entry.name)).replace(/\\/g, "/"));
+        continue;
+      }
 
       const abs = path.resolve(dir, entry.name);
       const rel = path.relative(rootResolved, abs);
@@ -70,19 +155,30 @@ export async function walkRepo(rootDir: string, signal?: AbortSignal): Promise<W
 
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue;
-        await walk(abs);
+        await walk(abs, depth + 1);
         continue;
       }
-      if (!entry.isFile() || !isSupportedFile(rel)) continue;
+      if (!entry.isFile()) {
+        unsupportedEntriesSkipped++;
+        continue;
+      }
+      if (!isSupportedFile(rel)) {
+        unsupportedEntriesSkipped++;
+        continue;
+      }
 
       const stat = await fs.stat(abs).catch(() => null);
-      if (!stat) continue;
-      if (stat.size > MAX_FILE_SIZE_BYTES) {
+      if (!stat) {
+        unreadableFiles.push(rel);
+        continue;
+      }
+      if (stat.size > maxFileSizeBytes) {
         skippedTooLarge.push(rel);
         continue;
       }
-      if (totalCandidateBytes + stat.size > MAX_TOTAL_SCANNED_BYTES) {
+      if (totalCandidateBytes + stat.size > maxTotalScannedBytes) {
         skippedByTotalBytes.push(rel);
+        if (!truncationReasons.includes("aggregate-byte-budget")) truncationReasons.push("aggregate-byte-budget");
         continue;
       }
 
@@ -91,6 +187,19 @@ export async function walkRepo(rootDir: string, signal?: AbortSignal): Promise<W
     }
   }
 
-  await walk(rootResolved);
-  return { files, skippedTooLarge, skippedByTotalBytes, skippedTooMany, totalCandidateBytes };
+  await walk(rootResolved, 0);
+  return {
+    files,
+    skippedTooLarge,
+    skippedByTotalBytes,
+    skippedTooMany,
+    totalCandidateBytes,
+    directoriesVisited,
+    entriesVisited,
+    unreadableDirectories,
+    unreadableFiles,
+    unsupportedEntriesSkipped,
+    symlinksSkipped,
+    truncationReasons,
+  };
 }

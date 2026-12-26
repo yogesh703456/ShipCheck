@@ -46,3 +46,61 @@ export function requireSameOrigin(req: NextRequest) {
   }
   return null;
 }
+
+export function requireRequestBodyLimit(req: NextRequest, maxBytes: number) {
+  const contentLength = req.headers.get("content-length");
+  if (!contentLength) return null;
+  const parsed = Number(contentLength);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+  if (parsed > maxBytes) {
+    return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+  }
+  return null;
+}
+
+export async function readBoundedJson(
+  req: NextRequest,
+  maxBytes: number,
+): Promise<{ data: unknown; response: NextResponse | null }> {
+  const headerError = requireRequestBodyLimit(req, maxBytes);
+  if (headerError) return { data: null, response: headerError };
+
+  const reader = req.body?.getReader();
+  if (!reader) {
+    const text = await req.text().catch(() => "");
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      return { data: null, response: NextResponse.json({ error: "Request body is too large." }, { status: 413 }) };
+    }
+    try {
+      return { data: text ? JSON.parse(text) : null, response: null };
+    } catch {
+      return { data: null, response: NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }) };
+    }
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { data: null, response: NextResponse.json({ error: "Request body is too large." }, { status: 413 }) };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { data: null, response: NextResponse.json({ error: "Invalid request body." }, { status: 400 }) };
+  }
+
+  try {
+    const raw = Buffer.concat(chunks, total).toString("utf8");
+    return { data: raw ? JSON.parse(raw) : null, response: null };
+  } catch {
+    return { data: null, response: NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }) };
+  }
+}

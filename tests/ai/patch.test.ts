@@ -69,4 +69,14 @@ describe("applyPatch", () => {
     );
     await expect(applyPatch(dir, diff, "src/other.ts")).rejects.toMatchObject({ code: "UNEXPECTED_TARGET" });
   });
+
+  it("rejects an intermediate directory symlink escape", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "shipcheck-patch-outside-"));
+    await fs.writeFile(path.join(outside, "outside.ts"), ["line1", "line2"].join("\n"));
+    await fs.symlink(outside, path.join(dir, "linked"), "junction").catch(() => null);
+
+    const diff = ["--- a/linked/outside.ts", "+++ b/linked/outside.ts", "@@ -1,2 +1,2 @@", "-line1", "+hacked"].join("\n");
+    await expect(applyPatch(dir, diff)).rejects.toBeInstanceOf(PatchError);
+    await fs.rm(outside, { recursive: true, force: true });
+  });
 });

@@ -19,12 +19,9 @@ export default function ResetPasswordPage() {
     const supabase = createClient();
     supabase.auth.getSession().then(({ data, error }) => {
       if (!alive) return;
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setHasRecoverySession(Boolean(data.session) && !error);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setCheckingSession(false);
       if (!data.session || error) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
         setError('This reset link is expired, already used, or was opened in a different browser. Request a new reset email.');
       }
     });

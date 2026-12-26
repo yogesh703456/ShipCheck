@@ -4,12 +4,17 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { isUsername, normalizeUsername } from '@/lib/usernames';
 import { getTrustedClientIp, hashPreviousRateLimitKeys, hashRateLimitKey } from '@/lib/security';
+import { readBoundedJson, requireSameOrigin } from '@/lib/auth';
 
 const Schema = z.object({ username: z.string().min(2).max(39), password: z.string().min(1).max(256) });
 const INVALID = 'Invalid username or password.';
 
 export async function POST(request: NextRequest) {
-  const parsed = Schema.safeParse(await request.json().catch(() => null));
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
+  const body = await readBoundedJson(request, 16_384);
+  if (body.response) return body.response;
+  const parsed = Schema.safeParse(body.data);
   if (!parsed.success || !isUsername(parsed.data.username)) return NextResponse.json({ error: INVALID }, { status: 401 });
   const admin = createAdminClient();
   try {

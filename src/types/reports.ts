@@ -16,12 +16,28 @@ export interface RiskReport {
   disclaimer: string;
 }
 
+export type ScanCompleteness = "complete" | "partial";
+
+export type ScanIncompleteReasonCode =
+  | "oversized-file"
+  | "aggregate-byte-budget"
+  | "maximum-file-count"
+  | "maximum-directory-count"
+  | "maximum-entry-count"
+  | "maximum-directory-entry-count"
+  | "maximum-traversal-depth"
+  | "unreadable-file"
+  | "parse-failure"
+  | "unreadable-directory"
+  | "rule-execution-failure"
+  | "symlink-skipped";
+
 export interface ScanReport {
   scanId: string;
   repoUrl: string;
   createdAt: string;
   filesScanned: number;
-  filesSkipped: number;
+  filesSkipped: number; // supported/candidate source files excluded from read+parse+rule analysis
   rulesExecuted: number;
   rulesExpected: number;
   ruleFailures: number;
@@ -29,6 +45,13 @@ export interface ScanReport {
   risk: RiskReport;
   warnings: string[]; // e.g. "repo too large, truncated", "N files skipped (parse error)"
   timings?: Record<string, number>; // development diagnostics; no source content
+  completeness?: ScanCompleteness;
+  incompleteReasons?: Array<{
+    code: ScanIncompleteReasonCode;
+    message: string;
+    count?: number;
+    paths?: string[];
+  }>;
 }
 
 export interface RescanComparison {
